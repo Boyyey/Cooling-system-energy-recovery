@@ -1,10 +1,15 @@
 """
-Branch Implementations for the AmirHosseinRasti Cascade
+Branch Implementations for the Adaptive Recovery Cascade (ARC)
 
 This module implements the three parallel recovery branches:
-- Branch A: Direct counter-flow heat exchange
-- Branch B: CO2 heat-pump upgrade (transcritical cycle)
-- Branch C: ORC power generation
+- Branch A: Direct counter-flow heat exchange (effectiveness-NTU bounded)
+- Branch B: CO2 heat-pump upgrade (Carnot COP bounded)
+- Branch C: ORC power generation (Carnot efficiency bounded)
+
+Calibration constants from paper:
+- ε_A = 0.75 (realistic effectiveness for well-sized counter-flow core)
+- γ_B = 0.775 (Nekså et al. real-to-Carnot ratio for heat pump)
+- γ_C = 0.40 (Wang et al. real-to-Carnot ratio for ORC)
 """
 
 import numpy as np
@@ -68,23 +73,29 @@ class BranchA_DirectExchange:
     """
     
     def __init__(self, 
+                 effectiveness: float = 0.75,
                  NTU: float = 3.0,
                  UA: float = 5000.0,
                  exchanger_type: str = "counter_flow",
-                 max_flow_rate: float = 10.0):
+                 max_flow_rate: float = 10.0,
+                 pinch_delta: float = 5.0):
         """
         Initialize Branch A heat exchanger.
         
         Args:
+            effectiveness: Heat exchanger effectiveness (ε_A = 0.75 from paper)
             NTU: Number of Transfer Units
             UA: Overall heat transfer coefficient (W/K)
             exchanger_type: Type of heat exchanger
             max_flow_rate: Maximum flow rate in kg/s
+            pinch_delta: Pinch temperature difference (K) for feasibility check
         """
+        self.effectiveness = effectiveness
         self.NTU = NTU
         self.UA = UA
         self.exchanger_type = exchanger_type
         self.max_flow_rate = max_flow_rate
+        self.pinch_delta = pinch_delta
         
         self.effectiveness_ntu = EffectivenessNTU(configuration=exchanger_type)
         self.exergy_calc = ExergyCalculator()
@@ -239,6 +250,8 @@ class BranchB_HeatPump:
     """
     
     def __init__(self,
+                 gamma_B: float = 0.775,
+                 cop_max: float = 7.5,
                  compressor_power: float = 50000.0,
                  gas_cooler_pressure: float = 90e5,  # 90 bar
                  evaporator_pressure: float = 35e5,  # 35 bar
@@ -248,12 +261,16 @@ class BranchB_HeatPump:
         Initialize Branch B CO2 heat pump.
         
         Args:
+            gamma_B: Real-to-Carnot ratio (0.775 from Nekså et al. 1998)
+            cop_max: Practical COP ceiling (7.5)
             compressor_power: Compressor power rating in Watts
             gas_cooler_pressure: Gas cooler pressure in Pascals
             evaporator_pressure: Evaporator pressure in Pascals
             isentropic_efficiency: Compressor isentropic efficiency
             max_flow_rate: Maximum refrigerant flow rate in kg/s
         """
+        self.gamma_B = gamma_B
+        self.cop_max = cop_max
         self.compressor_power = compressor_power
         self.gas_cooler_pressure = gas_cooler_pressure
         self.evaporator_pressure = evaporator_pressure
@@ -286,10 +303,11 @@ class BranchB_HeatPump:
     
     def calculate_real_cop(self, T_evap: float, T_cond: float) -> float:
         """
-        Calculate real COP using quality factor.
+        Calculate real COP using paper's calibration constant.
         
-        Based on experimental data from Nekså et al. (1998) where a CO2 heat
-        pump achieved COP of 4.3 for a 60K temperature lift.
+        Based on Nekså et al. (1998) calibration:
+        COP_B(k) = min(γ_B * T_req/(T_req - T_C(k)), COP_max)
+        where γ_B = 0.775 and COP_max = 7.5
         
         Args:
             T_evap: Evaporator temperature in Kelvin
@@ -299,20 +317,10 @@ class BranchB_HeatPump:
             Real COP estimate
         """
         carnot_cop = self.calculate_carnot_cop(T_evap, T_cond)
+        real_cop = self.gamma_B * carnot_cop
         
-        # Quality factor varies with temperature lift
-        delta_T = T_cond - T_evap
-        
-        if delta_T < 30:
-            quality_factor = 0.55  # Better performance at low lift
-        elif delta_T < 50:
-            quality_factor = 0.50  # Nominal performance
-        elif delta_T < 70:
-            quality_factor = 0.45  # Degraded performance at high lift
-        else:
-            quality_factor = 0.40  # Poor performance at very high lift
-        
-        real_cop = self.carnot.real_cop(carnot_cop, quality_factor)
+        # Apply practical ceiling
+        real_cop = min(real_cop, self.cop_max)
         
         return real_cop
     
@@ -447,6 +455,7 @@ class BranchC_ORC:
     """
     
     def __init__(self,
+                 gamma_C: float = 0.40,
                  working_fluid: str = "R245fa",
                  turbine_power: float = 300000.0,
                  evaporator_temp: float = 393.15,  # 120°C
@@ -457,6 +466,7 @@ class BranchC_ORC:
         Initialize Branch C ORC system.
         
         Args:
+            gamma_C: Real-to-Carnot ratio (0.40 from Wang et al. 2019)
             working_fluid: ORC working fluid (R245fa, R123, etc.)
             turbine_power: Turbine power rating in Watts
             evaporator_temp: Evaporator temperature in Kelvin
@@ -464,6 +474,7 @@ class BranchC_ORC:
             isentropic_efficiency: Turbine isentropic efficiency
             max_flow_rate: Maximum working fluid flow rate in kg/s
         """
+        self.gamma_C = gamma_C
         self.working_fluid = working_fluid
         self.turbine_power = turbine_power
         self.evaporator_temp = evaporator_temp
@@ -503,48 +514,36 @@ class BranchC_ORC:
         """
         return self.carnot.carnot_efficiency(T_hot, T_cold)
     
-    def calculate_real_efficiency(self, T_hot: float, T_cold: float) -> float:
+    def calculate_real_efficiency(self, T_source: float, T0: float) -> float:
         """
-        Calculate real efficiency using quality factor.
+        Calculate real efficiency using paper's calibration constant.
         
-        Based on Wang et al. (2019): 300kW R245fa ORC achieved 9.4% efficiency
-        at 121°C source, which is ~40% of Carnot.
+        Based on Wang et al. (2019) calibration:
+        η_C(k) = γ_C * (1 - T_0(k)/T_s(k))
+        where γ_C = 0.40
         
         Args:
-            T_hot: Heat source temperature in Kelvin
-            T_cold: Heat sink temperature in Kelvin
+            T_source: Heat source temperature in Kelvin
+            T0: Dead-state (ambient) temperature in Kelvin
             
         Returns:
             Real efficiency estimate (0-1)
         """
-        carnot_eff = self.calculate_carnot_efficiency(T_hot, T_cold)
-        
-        # Quality factor based on temperature difference
-        delta_T = T_hot - T_cold
-        
-        if delta_T > 90:
-            quality_factor = 0.40  # High temperature difference
-        elif delta_T > 60:
-            quality_factor = 0.35  # Medium temperature difference
-        elif delta_T > 40:
-            quality_factor = 0.30  # Low temperature difference
-        else:
-            quality_factor = 0.25  # Very low temperature difference
-        
-        real_eff = self.carnot.real_efficiency(carnot_eff, quality_factor)
+        carnot_eff = 1.0 - T0 / T_source if T_source > 0 else 0.0
+        real_eff = self.gamma_C * carnot_eff
         
         return real_eff
     
     def calculate_power_generation(self,
                                      source_state: ThermodynamicState,
-                                     T_cold: float,
+                                     T0: float,
                                      dispatch_fraction: float) -> Tuple[float, float]:
         """
         Calculate power generation and heat input.
         
         Args:
             source_state: Source (waste heat) state
-            T_cold: Condenser/sink temperature in Kelvin
+            T0: Dead-state (ambient) temperature in Kelvin
             dispatch_fraction: Fraction of flow dispatched to this branch
             
         Returns:
@@ -552,17 +551,13 @@ class BranchC_ORC:
         """
         self.dispatch_fraction = dispatch_fraction
         
-        # Estimate evaporator temperature (approach temperature)
-        approach_temp = 10.0  # 10K approach
-        T_evap = source_state.temperature - approach_temp
-        
-        # Calculate available heat
+        # Calculate available heat (all heat from source can be used)
         heat_input = (source_state.mass_flow_rate * dispatch_fraction * 
                      source_state.specific_heat * 
-                     (source_state.temperature - T_evap))
+                     (source_state.temperature - T0))
         
-        # Calculate efficiency
-        real_eff = self.calculate_real_efficiency(T_evap, T_cold)
+        # Calculate efficiency using paper's formula
+        real_eff = self.calculate_real_efficiency(source_state.temperature, T0)
         
         # Calculate power output
         power_output = heat_input * real_eff
@@ -574,17 +569,17 @@ class BranchC_ORC:
     
     def calculate_performance(self,
                                source_state: ThermodynamicState,
-                               T_cold: float,
+                               T0: float,
                                dispatch_fraction: float,
-                               T0: float = 278.15) -> BranchPerformance:
+                               T_cold: float = 278.15) -> BranchPerformance:
         """
         Calculate complete performance metrics.
         
         Args:
             source_state: Source stream state
-            T_cold: Condenser/sink temperature in Kelvin
+            T0: Dead-state (ambient) temperature in Kelvin
             dispatch_fraction: Dispatch fraction to this branch
-            T0: Dead-state temperature in Kelvin
+            T_cold: Condenser/sink temperature in Kelvin (optional, for compatibility)
             
         Returns:
             BranchPerformance object with all metrics
@@ -592,7 +587,7 @@ class BranchC_ORC:
         self.exergy_calc.T0 = T0
         
         W_output, Q_input = self.calculate_power_generation(
-            source_state, T_cold, dispatch_fraction
+            source_state, T0, dispatch_fraction
         )
         
         # Calculate efficiency

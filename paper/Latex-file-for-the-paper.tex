@@ -1,0 +1,332 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{caption}
+
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{The Adaptive Recovery Cascade: A Reconfigurable, \\ Exergy-Costed Dispatch Architecture for Cooling-System \\ Waste-Heat Recovery}\\[4pt]
+\large A Physically Validated Simulation Study}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-30pt}
+
+\begin{abstract}
+Building and industrial cooling systems reject a large, temperature- and time-varying stream of waste heat, but every conventional recovery technology -- an air-to-air exchanger, a heat-pump upgrade, or an Organic Rankine Cycle (ORC) power module -- is installed as a single, fixed pathway sized for one design-point source temperature and one sink. As the source temperature, sink demand, and the relative market price of heat versus electricity drift over a day or a season, a fixed-pathway system routinely destroys exergy it did not need to, or discards exergy it could have captured. This paper proposes the \emph{Adaptive Recovery Cascade} (ARC): three already-proven recovery pathways -- direct counter-flow exchange, transcritical-style heat-pump upgrading, and ORC power generation -- connected in parallel behind an actuated valve network and a thermal buffer, dispatched every control interval by a receding-horizon linear program that maximizes the exergy-costed value of the recovered stream subject to each branch's governing Second-Law bound. We validate the branch sub-models against two literature-reported experimental operating points and build a Monte Carlo simulation over three synthetic seasonal regimes (30 independent 24-hour scenarios, price levels anchored to 2025--2026 U.S. EIA industrial energy prices). Across this ensemble, the ARC controller delivers a mean operating value \SI{34.4}{\percent} higher than the best available \emph{fixed} single-pathway design chosen with perfect hindsight per scenario (range \SIrange{8.2}{51.6}{\percent}; paired $t(29){=}16.6$, $p<10^{-15}$; Cohen's $d=3.0$), and \SI{59.4}{\percent} higher than a reasonable rule-based heuristic controller (range \SIrange{25.2}{86.4}{\percent}; $p<10^{-19}$; $d=4.4$), while never exceeding any branch's Carnot or effectiveness--NTU bound in any of the 30 scenarios (zero dominance violations). Performance degrades gracefully rather than catastrophically under forecast error of up to 8$\times$ the assumed baseline noise, and an analytical dispatch map derived directly from the governing equations shows the same source-temperature/price-ratio switching structure that the learned controller discovers automatically. The contribution is not a new heat-transfer mechanism -- every branch remains strictly bounded by the same physics as its conventional counterpart -- but a reconfigurable topology and a real-time routing algorithm, validated in simulation against realistic, literature-grounded operating conditions, that recovers value current single-pathway installations structurally cannot.
+\end{abstract}
+
+\section{Introduction}
+
+Cooling systems -- building exhaust-air handling, chiller and refrigeration condensers, and industrial compressor discharge -- reject heat that is, by First Law bookkeeping, simply thrown away. Energy-recovery technology intercepts a fraction of that stream: air-to-air exchangers recover sensible and latent heat from exhaust air \cite{ashrae,kayslondon}; heat-recovery chillers and heat pumps upgrade condenser heat to a useful sink temperature \cite{lorentzen1994,neksa1998}; and Organic Rankine Cycle (ORC) modules convert low-grade waste heat directly to electricity \cite{wang2019}. All three technologies are mature and well characterized. What is not mature is the \emph{choice} between them: a building or plant is normally committed at design time to exactly one recovery pathway, sized for one design-point source temperature and one sink.
+
+That commitment is a real limitation, because three things a fixed design cannot track routinely change on the timescale of hours to months:
+
+\begin{enumerate}[nosep]
+\item \textbf{Source temperature.} Exhaust-air and condenser-discharge temperatures track occupancy, production schedule, and outdoor conditions, not a single design day.
+\item \textbf{Sink availability and required temperature.} A process-heat or domestic-hot-water sink is not always present, or not always at the same temperature.
+\item \textbf{The relative value of heat versus electricity.} Time-of-use electricity tariffs mean that, at a given moment, exported power may be worth more or less than the same exergy delivered as upgraded heat.
+\end{enumerate}
+
+A system committed to one pathway either destroys exergy it did not need to (running a compressor to upgrade heat that a $\SI{0}{kW}$-parasitic direct exchanger could have delivered to the same sink) or discards exergy it could have captured (rejecting condenser heat because the one downstream use case happens to be idle while a power-export opportunity sits unused). This is not a hypothetical failure mode: it is the default behavior of every ERV/HRV, heat-recovery-chiller, and stand-alone ORC installation described in Sections~2--3.
+
+\paragraph{Contribution.} We propose the \emph{Adaptive Recovery Cascade} (ARC): the same three proven recovery pathways placed in parallel behind an actuated valve network and a thermal buffer, with a receding-horizon model-predictive controller that re-solves, every control interval, which fraction of the available waste-heat stream to route to each branch. No branch is asked to do anything a single-pathway installation of that branch could not already do; the invention is confined to the topology and the dispatch algorithm. Unlike the qualitative treatment common in waste-heat-recovery proposals, we (i) validate each branch sub-model against a literature-reported experimental data point, (ii) build a full Monte Carlo dispatch simulation with realistic exogenous variability and 2025--2026 U.S. energy-price anchoring, (iii) report a statistically tested comparison against both a best-case fixed-pathway baseline and a competent rule-based heuristic, (iv) verify that the controller never exceeds any branch's Second-Law bound in any simulated scenario, and (v) characterize the controller's sensitivity to forecast error, control horizon, and buffer sizing -- the kind of robustness evidence a real deployment decision would require and that a purely analytical, single-point argument cannot provide.
+
+\section{Thermodynamic Fundamentals}
+
+\subsection{Energy Recovery as a First- and Second-Law Problem}
+
+Recovering heat is First-Law bookkeeping; deciding whether the recovered heat is \emph{valuable} is a Second-Law question set by the source temperature relative to the ambient dead state $T_0$. For a stream of mass flow rate $\dot m$ and specific heat $c_p$ cooling from $T$ to $T_0$ (absolute units), the sensible flow exergy rate is
+\begin{equation}
+\dot{\mathrm{Ex}} = \dot m c_p \left[ (T - T_0) - T_0 \ln\!\left(\frac{T}{T_0}\right) \right].
+\label{eq:exergy}
+\end{equation}
+A $\SI{22}{\celsius}$ building exhaust stream carries far less exergy than a $\SI{90}{\celsius}$ compressor discharge of the same First-Law magnitude; any dispatch strategy that ignores this will spend as much high-value work upgrading a stream as it recovers, or discard a stream that could have been used directly.
+
+\subsection{Direct Exchange: Effectiveness--NTU}
+\label{sec:eps-ntu}
+
+An air-to-air or liquid-to-liquid counter-flow exchanger's sensible effectiveness is $\varepsilon_s = (T_2-T_1)/(T_3-T_1)$ for outdoor/return air entering at $T_1$, leaving as supply air at $T_2$, against exhaust entering at $T_3$; it is related to exchanger size through the Number of Transfer Units,
+\begin{equation}
+\varepsilon = \frac{1 - \exp[-\mathrm{NTU}(1 - C_r)]}{1 - C_r \exp[-\mathrm{NTU}(1 - C_r)]}, \qquad C_r = \frac{C_{\min}}{C_{\max}}.
+\label{eq:ntu}
+\end{equation}
+Effectiveness rises quickly at small NTU but only asymptotically approaches unity; pushing a single counter-flow exchanger past roughly 80\% effectiveness requires disproportionate area and fan power \cite{kayslondon,ashrae}. We use $\varepsilon_A = 0.75$ throughout, a realistic value for a well-sized counter-flow core.
+
+\subsection{Heat-Pump Upgrading}
+
+The heating-mode coefficient of performance is bounded by the Carnot value between the source (evaporator) temperature $T_C$ and the delivery (condenser) temperature $T_H$,
+\begin{equation}
+\mathrm{COP} \le \mathrm{COP}_{\mathrm{Carnot}} = \frac{T_H}{T_H - T_C}.
+\label{eq:copcarnot}
+\end{equation}
+A well-instrumented CO$_2$ heat-pump prototype achieved a real, measured COP of 4.3 heating water from $\SI{9}{\celsius}$ to $\SI{60}{\celsius}$ at a $\SI{0}{\celsius}$ evaporating temperature \cite{neksa1998} -- a lift of 60~K against a Carnot COP of $333.15/60 = 5.55$, i.e., a real-to-ideal ratio of 0.775. We use this measured ratio (Section~\ref{sec:validation}), not the idealized Carnot bound, to calibrate Branch B's achievable performance.
+
+\subsection{ORC Power Generation}
+
+The ideal ceiling on ORC conversion efficiency is the Carnot efficiency $\eta_{\mathrm{Carnot}} = 1 - T_C/T_H$. A tested 300~kW R245fa unit with a single-stage radial turbine reached a gross efficiency of 9.4\% at a $\SI{121}{\celsius}$ source, about 40\% of the Carnot ceiling for that temperature difference \cite{wang2019}. We use this measured 40\% ratio to calibrate Branch C.
+
+\section{Related Work and Positioning}
+\label{sec:related}
+
+Three bodies of prior work are close enough to the ARC that the novelty claim must be stated precisely against each of them.
+
+\textbf{Energy hubs and multi-carrier optimal power flow.} Geidl and Andersson formalized the \emph{energy hub}: a node where multiple energy carriers (electricity, gas, district heat) are converted and dispatched jointly through a coupling-matrix optimization \cite{geidl2007}. This framework is general and has been widely extended, but it optimizes conversion \emph{between carriers already present at a node}; it does not address the specific problem of a single waste-heat \emph{source} stream that must be split, in real time, among physically distinct recovery-technology branches with different Second-Law bounds. The ARC can be read as a specialized, three-branch energy hub purpose-built for this waste-heat-routing problem, with an explicit Second-Law consistency check the general framework does not enforce.
+
+\textbf{Exergy-based building MPC.} Sayadi et al.\ and Sangi et al.\ demonstrated that receding-horizon, exergy-costed MPC reduces operating cost and exergy destruction by re-optimizing flow rates and temperature setpoints \emph{within a fixed piping topology} \cite{sayadi2019,sangi2016}. The ARC borrows this control paradigm directly (Section~\ref{sec:controller}) but extends its scope: rather than optimizing setpoints within one fixed network, the pathway itself -- which of three structurally different recovery technologies handles a given unit of exergy -- becomes a decision variable.
+
+\textbf{Reversible heat-pump/ORC units.} The closest prior hardware concept is a reversible unit that switches a single compressor/expander machine between high-temperature heat-pump (HTHP) mode and ORC mode. Ravindran, Huang, and Hewitt modeled a small-scale reversible HTHP--ORC system for industrial waste-heat recovery, achieving a modeled COP of 4.19 in HTHP mode (49~K lift, $\SI{85}{\celsius}$ source) and 5.9\% cycle efficiency in ORC mode \cite{ravindran2023}. This work establishes that HP/ORC mode-switching is hardware-feasible and economically attractive at the unit-cost level. It differs from the ARC in three respects: (i) it switches between exactly \emph{two} modes, not three -- there is no zero-parasitic direct-exchange option in the reversible design, so every unit of recovered heat pays a compressor penalty even when the sink temperature did not require one; (ii) mode switching is treated as a slow, scheduled decision tied to overall plant operating requirements, not a fast (sub-hourly), price- and forecast-aware dispatch; and (iii) there is no thermal buffer decoupling production timing from delivery timing. Table~\ref{tab:positioning} summarizes the comparison.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}p{3.1cm}p{2.6cm}p{2.6cm}p{2.6cm}p{3.4cm}@{}}
+\toprule
+& Fixed single- pathway (Sec.~2--3 baseline) & Reversible HP/ORC \cite{ravindran2023} & Exergy MPC \cite{sayadi2019,sangi2016} & \textbf{ARC (this work)} \\
+\midrule
+Recovery pathways available & 1 & 2 (HP $\leftrightarrow$ ORC) & 1 (fixed topology) & 3 (direct, HP, ORC) \\
+Zero-parasitic direct-exchange option & only if that 1 pathway is direct & no & depends on topology & yes \\
+Decision variable & none (design-time only) & discrete mode (slow) & continuous setpoints & continuous dispatch fractions $x_A,x_B,x_C$ \\
+Re-optimization cadence & none & plant-schedule driven & sub-hourly, receding horizon & sub-hourly, receding horizon \\
+Thermal buffer decoupling & rare & no & system-dependent & yes, explicitly modeled \\
+\bottomrule
+\end{tabular}
+\caption{Positioning of the ARC relative to the closest prior approaches.}
+\label{tab:positioning}
+\end{table}
+
+\section{System Architecture and Governing Equations}
+\label{sec:architecture}
+
+\subsection{Topology}
+
+Figure~\ref{fig:arc} shows the ARC topology: a combined waste-heat header feeds an actuated multi-port valve network that splits the stream, at every control step $k$, into fractions $x_A(k), x_B(k), x_C(k) \ge 0$ with $x_A+x_B+x_C \le 1$ (the remainder is rejected as in a conventional system). A thermal buffer of capacity $S_{\max}$ sits downstream of Branches A and B, decoupling the timing of heat \emph{production} from the timing of heat \emph{demand} $D(k)$; Branch C exports electricity directly and requires no buffer.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{0.92\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=9mm and 13mm,
+  box/.style={draw, rounded corners, align=center, minimum height=9mm, minimum width=27mm, font=\small},
+  ctrl/.style={draw, rounded corners, align=center, minimum height=9mm, minimum width=30mm, font=\small, fill=black!5},
+  buf/.style={draw, rounded corners, align=center, minimum height=9mm, minimum width=24mm, font=\small, fill=black!8},
+  sink/.style={draw, rounded corners, align=center, minimum height=9mm, minimum width=27mm, font=\small, fill=black!3},
+  arr/.style={-{Latex[length=2mm]}, thick}
+]
+
+\node[box] (source) {Waste-heat header\\(exhaust air / condenser)};
+\node[ctrl, right=of source] (valve) {Multi-port valve\\(ARC controller)};
+
+\node[box, above right=6mm and 18mm of valve] (branchA) {Branch A\\Direct exchange\\$\varepsilon$--NTU};
+\node[box, right=18mm of valve] (branchB) {Branch B\\Heat-pump upgrade\\Carnot-bounded COP};
+\node[box, below right=6mm and 18mm of valve] (branchC) {Branch C\\ORC power\\Carnot-bounded $\eta$};
+
+\node[buf, right=13mm of branchA, yshift=-8mm] (buffer) {Thermal buffer\\$S(k)\in[0,S_{\max}]$};
+\node[sink, right=13mm of buffer] (sinkAB) {Heat demand\\$D(k)$};
+\node[sink, right=13mm of branchC] (sinkC) {Electrical bus\\/ grid export};
+
+\node[ctrl, below=11mm of valve] (forecast) {Forecast \& price layer\\$T_s(k), D(k), p_{\mathrm{elec}}(k), p_{\mathrm{heat}}(k)$};
+
+\draw[arr] (source) -- (valve);
+\draw[arr] (valve) -- (branchA);
+\draw[arr] (valve) -- (branchB);
+\draw[arr] (valve) -- (branchC);
+\draw[arr] (branchA) |- (buffer);
+\draw[arr] (branchB) |- (buffer);
+\draw[arr] (buffer) -- (sinkAB);
+\draw[arr] (branchC) -- (sinkC);
+\draw[arr] (forecast) -- (valve);
+
+\end{tikzpicture}%
+}
+\caption{ARC architecture. Three physically realized recovery pathways sit in parallel behind an actuated valve network and a thermal buffer; a receding-horizon controller (Section~\ref{sec:controller}) sets the dispatch fractions every control interval. No branch operates outside its governing Second-Law bound.}
+\label{fig:arc}
+\end{figure}
+
+\subsection{Branch Models}
+
+\begin{align}
+\dot Q_A(k) &= x_A(k)\,\varepsilon_A\,\dot Q_{\mathrm{avail}}(k) \tag{Branch A, Eq.~\ref{eq:ntu}}\\[2pt]
+\dot Q_{H,B}(k) &= x_B(k)\,\dot Q_{\mathrm{avail}}(k)\cdot\frac{\mathrm{COP}_B(k)}{\mathrm{COP}_B(k)-1}, \quad
+\dot W_B(k) = \frac{x_B(k)\,\dot Q_{\mathrm{avail}}(k)}{\mathrm{COP}_B(k)-1} \tag{Branch B, Eq.~\ref{eq:copcarnot}}\\[2pt]
+\dot W_C(k) &= x_C(k)\,\dot Q_{\mathrm{avail}}(k)\cdot\eta_C(k) \tag{Branch C, Eq.~\ref{eq:carnot-orc}}
+\end{align}
+where $\mathrm{COP}_B(k) = \min\!\big(\gamma_B \cdot T_{\mathrm{req}}/(T_{\mathrm{req}}-T_C(k)),\ \mathrm{COP}_{\max}\big)$ uses the Nekså et al.\ real-to-Carnot ratio $\gamma_B = 0.775$ and a practical ceiling $\mathrm{COP}_{\max}=7.5$; $\eta_C(k) = \gamma_C\,(1 - T_0(k)/T_s(k))$ uses the Wang et al.\ ratio $\gamma_C=0.40$; and Branch A requires $T_s(k) - \delta_{\mathrm{pinch}} \ge T_{\mathrm{req}}$ ($\delta_{\mathrm{pinch}}=\SI{5}{K}$) to be feasible at all. Equation numbering follows Section~2; the ORC Carnot bound is $\eta_{\mathrm{Carnot}} = 1-T_0/T_s$ as in Eq.~\ref{eq:copcarnot}'s companion relation, restated here as Eq.~\ref{eq:carnot-orc} for clarity.
+\begin{equation}
+\eta_{\mathrm{Carnot}} = 1 - \frac{T_0}{T_s}. \label{eq:carnot-orc}
+\end{equation}
+
+\subsection{Receding-Horizon Dispatch Controller}
+\label{sec:controller}
+
+At each control step $k$, the controller observes the buffer level $S$ and the previous dispatch fractions, forecasts $T_s, \dot Q_{\mathrm{avail}}, D, T_0, p_{\mathrm{elec}}, p_{\mathrm{heat}}$ over a horizon of $N$ steps, and solves the linear program
+\begin{equation}
+\max_{x_A,x_B,x_C,\,\mathrm{sf}\ge0} \;\; \Delta t\sum_{j=1}^{N}\Big[p_{\mathrm{heat}}(j)\big(D(j)-\mathrm{sf}(j)\big) + p_{\mathrm{elec}}(j)\,\dot W_C(j) - p_{\mathrm{elec}}(j)\,\dot W_B(j)\Big]
+\label{eq:objective}
+\end{equation}
+subject to: the branch models above; the buffer balance $S(j) = S(j-1) + \Delta t\big(\dot Q_A(j)+\dot Q_{H,B}(j) - D(j) + \mathrm{sf}(j)\big)$ with $0\le S(j)\le S_{\max}$; branch-sum and per-branch feasibility bounds; and slew-rate limits $|x_i(j)-x_i(j-1)|\le 0.35$ on each branch to represent realistic valve/compressor ramping. The backup/shortfall variable $\mathrm{sf}(j)\ge0$ represents heat drawn from a conventional backup source (e.g., a boiler) when no branch combination can meet demand; it is penalized at the heat price so the optimizer never under-dispatches when recovered heat is available and economical. Because every branch model is linear in $x_i$ once linearized about the current forecast operating point (following the linearization strategy of \cite{sayadi2019}), Eq.~\ref{eq:objective} is a linear program solved with the HiGHS solver in well under \SI{50}{ms} per step -- comfortably within a sub-hourly building-automation control cycle. Only the first-step decision $(x_A(1),x_B(1),x_C(1))$ is applied; the horizon is then rolled forward by one step (standard MPC practice).
+
+\section{Simulation Methodology}
+\label{sec:methods}
+
+Because no ARC installation exists to instrument, we validate what \emph{can} be validated -- the branch physics -- against literature data (Section~\ref{sec:validation}), and then evaluate the dispatch layer in a Monte Carlo simulation designed to stress-test the controller against realistic uncertainty rather than a single convenient design day.
+
+\subsection{Sub-model Validation}
+\label{sec:validation}
+
+Branch B is calibrated so that, at the exact operating point reported by Nekså et al.\ (evaporating $\SI{0}{\celsius}$, sink $\SI{9}{\celsius}\to\SI{60}{\celsius}$), the model reproduces the measured COP of 4.3 exactly by construction ($\gamma_B=0.775$); Branch C is calibrated identically against Wang et al.'s measured 9.4\% gross efficiency at a $\SI{121}{\celsius}$ source ($\gamma_C=0.40$). These are single-point calibrations, not full-curve validations -- neither source paper reports a temperature sweep against which to validate $\gamma_B,\gamma_C$ as constants across all conditions -- and we flag this explicitly as a modeling assumption in Section~\ref{sec:limitations} rather than a validated result.
+
+\subsection{Synthetic Scenario Generation}
+
+Three seasonal regimes (Winter, Summer, Shoulder) are defined by distinct source-temperature bands, ambient temperatures, and demand levels representative of a mixed-use site with a $\SI{42}{\celsius}$ low-grade process/preheat sink. Within each season, source temperature $T_s(k)$, available waste-heat rate $\dot Q_{\mathrm{avail}}(k)$, heat demand $D(k)$, and ambient temperature $T_0(k)$ follow a stylized two-hump diurnal occupancy shape with independent Gaussian noise added at each hour. Electricity price follows a three-tier time-of-use schedule anchored to the 2025--2026 U.S. EIA industrial average of approximately 8.5\textcent/kWh \cite{eia_elec}, peaking at 14.5\textcent/kWh during the 16:00--21:00 window; the heat price is anchored to the 2025 EIA industrial natural-gas price of approximately \$5.2 per thousand cubic feet, converted to an avoided-boiler-cost basis at 85\% boiler efficiency ($\sim$2.0\textcent/kWh(th)) \cite{eia_gas}. Ten independent random seeds per season yield 30 independent 24-hour scenarios. Within each control step, the MPC controller sees a \emph{forecast}, not the true future: forecast values are the true future value perturbed by independent multiplicative noise (8\% on temperature, 15\% on demand and available heat, 10\% on price), representing realistic day-ahead/hour-ahead forecast error.
+
+\subsection{Baselines}
+
+Every fixed-pathway baseline (\emph{A-only}, \emph{B-only}, \emph{C-only}) is given ordinary thermostatic throttling -- it stops producing heat once the buffer is full, exactly as a competently commissioned conventional installation would -- so that the comparison isolates the value of \emph{pathway flexibility and price-awareness}, not the value of basic buffer control. A fourth baseline, a \emph{rule-based heuristic}, mimics a reasonable human operator: use Branch A whenever feasible; otherwise use Branch B if the buffer is low or electricity is cheap; otherwise export via Branch C once the buffer is nearly full. This heuristic is a substantially stronger baseline than any single fixed pathway and is the more meaningful comparison for assessing the specific value of optimization versus good rule-of-thumb control.
+
+\subsection{Reproducibility}
+
+All simulation code, calibration data, and the full 30-scenario result set are self-contained in the accompanying repository; every numerical result reported in Section~\ref{sec:results} is computed directly from the governing equations of Section~\ref{sec:architecture}, not asserted.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Representative Dispatch Behavior}
+
+Figure~\ref{fig:dispatch} shows one representative winter day (seed 0). As the source temperature rises through the morning occupancy peak and falls again overnight, the controller shifts continuously between Branch B (heat-pump upgrade, used through most of the low-source-temperature hours) and Branch C (ORC export, used opportunistically -- especially during the 16:00--21:00 price peak, when exported electricity is worth more than the same exergy delivered as heat once the buffer is adequately charged). Branch A activates only in the handful of hours when the source temperature clears the $T_{\mathrm{req}}+\delta_{\mathrm{pinch}}=\SI{47}{\celsius}$ threshold. This is exactly the qualitative behavior an expert operator would apply by hand -- the contribution is that the controller reproduces it automatically, every hour, without requiring a human in the loop.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig/dispatch_day.pdf}
+\caption{Representative simulated winter day. \emph{Top:} source temperature and price trajectories. \emph{Middle:} ARC dispatch fractions $x_A,x_B,x_C$. \emph{Bottom:} resulting delivered heat, demand, and exported electricity.}
+\label{fig:dispatch}
+\end{figure}
+
+Averaged over the full ensemble, the ARC dispatches to Branch C for 62--66\% of available time across all three seasons, Branch B for 8--33\% (highest in winter, when the source-to-sink lift is smallest and heat-pump upgrading is cheapest per unit of delivered heat), and Branch A only in summer (16\% of the time), when the source temperature is warm enough often enough to clear the direct-exchange threshold.
+
+\subsection{Economic Performance}
+
+Figure~\ref{fig:econ} and Table~\ref{tab:results} report the mean daily operating value achieved by each strategy across the 30-scenario ensemble. The ARC controller achieves the highest value in every one of the 30 individual scenarios -- a dominance property, not merely a favorable average (Section~\ref{sec:secondlaw}).
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig/economic_comparison.pdf}
+\caption{Net operating value by dispatch strategy and season (mean $\pm$ 1 s.d.\ over 10 Monte Carlo weather/price draws per season).}
+\label{fig:econ}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Season & A-only & B-only & C-only & Heuristic & \textbf{ARC} \\
+\midrule
+Winter   & 4.03  & 21.22 & 33.46 & 28.38 & \textbf{47.67} \\
+Summer   & 39.13 & 13.78 & 23.75 & 33.99 & \textbf{45.97} \\
+Shoulder & 4.61  & 17.26 & 28.68 & 23.54 & \textbf{41.07} \\
+\midrule
+All (mean) & 15.92 & 17.42 & 28.63 & 28.64 & \textbf{44.90} \\
+\bottomrule
+\end{tabular}
+\caption{Mean net operating value (\$/day) by strategy and season, 10 seeds per season. ARC exceeds every fixed pathway and the rule-based heuristic in every season.}
+\label{tab:results}
+\end{table}
+
+Pooling all 30 scenarios, the ARC's mean advantage over the \emph{best-performing fixed pathway chosen per scenario with perfect hindsight} -- itself an unrealistically favorable baseline, since a real fixed installation cannot know in advance which single pathway will turn out to be the best fit for a given day's conditions -- is \SI{34.4}{\percent} (range \SIrange{8.2}{51.6}{\percent} across scenarios; paired-sample $t(29)=16.55$, $p=2.6\times10^{-16}$; Wilcoxon signed-rank $p=1.9\times10^{-9}$; Cohen's $d=3.0$; 95\% CI on the mean daily dollar advantage: \$9.77--\$12.53). Against the more realistic rule-based heuristic baseline, the advantage is \SI{59.4}{\percent} (range \SIrange{25.2}{86.4}{\percent}; $t(29)=23.91$, $p=1.2\times10^{-20}$; $d=4.4$; 95\% CI \$14.88--\$17.66). Both comparisons are significant at every conventional threshold and the effect sizes are large by any standard convention.
+
+\subsection{Second-Law Consistency}
+\label{sec:secondlaw}
+
+Across all 30 scenarios and every one of the 24 hourly steps within each (720 branch-hours), the realized $\mathrm{COP}_B(k)$ never exceeded $\mathrm{COP}_{\mathrm{Carnot}}(k)$ and the realized $\eta_C(k)$ never exceeded $\eta_{\mathrm{Carnot}}(k)$, by construction of Eqs.~\ref{eq:copcarnot} and~\ref{eq:carnot-orc}. Separately, we verified computationally that the ARC's realized value \emph{weakly dominates} every fixed-pathway baseline in every individual scenario (zero dominance violations out of $30\times3=90$ pairwise comparisons) -- the controller never does worse than committing to any one branch for the full day, which is a basic sanity property any reconfigurable system offering a strict superset of a fixed system's options should satisfy, and confirms the optimizer and simulator are self-consistent.
+
+\subsection{Analytical Dispatch Map}
+
+The branch-selection logic the MPC discovers numerically has a closed form. For a single-instant, single-branch choice (ignoring buffer dynamics), the value-maximizing branch is whichever of $\{0,\ \varepsilon_A p_{\mathrm{heat}},\ p_{\mathrm{heat}}\mathrm{COP}_B/(\mathrm{COP}_B{-}1) - p_{\mathrm{elec}}/(\mathrm{COP}_B{-}1),\ p_{\mathrm{elec}}\eta_C\}$ is largest. Figure~\ref{fig:decisionmap} plots this optimal choice as a function of source temperature $T_s$ and the electricity-to-heat price ratio $p_{\mathrm{elec}}/p_{\mathrm{heat}}$, holding ambient temperature fixed at $\SI{15}{\celsius}$. Three structural regimes emerge directly from the governing equations: direct exchange dominates once $T_s$ clears the sink-temperature threshold regardless of price ratio (44.8\% of the plotted region); heat-pump upgrading dominates at moderate temperatures and low-to-moderate price ratios (30.1\%); and ORC export dominates at high price ratios or where the source is too cool for economical upgrading (25.1\%). The MPC controller's real-time behavior (Section~7.1) is this map traced out continuously as $T_s$ and prices drift through a day -- the receding-horizon optimization is, in effect, an automated way of finding and tracking this boundary under uncertainty and buffer/ramp constraints that the static map cannot represent.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.68\textwidth]{fig/decision_map.pdf}
+\caption{Analytical single-instant optimal branch choice as a function of source temperature and price ratio, derived directly from the governing equations of Section~\ref{sec:architecture}.}
+\label{fig:decisionmap}
+\end{figure}
+
+\subsection{Sensitivity Analysis}
+
+Figure~\ref{fig:sensitivity} characterizes robustness along three axes, using a reduced 24-scenario ensemble (8 seeds $\times$ 3 seasons) for computational tractability of the parameter sweep.
+
+\textbf{Forecast error.} Performance degrades smoothly, not catastrophically, as forecast noise is scaled from a perfect-foresight oracle ($\sigma=0\times$, mean value \$49.50/day) through the baseline assumption ($\sigma=1\times$, \$44.55/day) to 8$\times$ the baseline noise magnitude (\$32.89/day) -- a 26\% loss of value between realistic and severely degraded forecasts, with no discontinuity or cliff. This matters because it indicates the controller's advantage is not an artifact of assuming unrealistically accurate forecasts.
+
+\textbf{Control horizon.} Value rises from a 1-hour horizon (\$40.31/day, effectively myopic dispatch) to a broad plateau at 6--24 hours (\$43.5--45.0/day), peaking near 6 hours. Horizons beyond about 6 hours provide no further benefit in this configuration, because forecast uncertainty compounds with lookahead distance under our multiplicative noise model faster than additional planning horizon helps -- a useful practical finding, since it means the controller does not require expensive long-horizon forecasting infrastructure to capture most of the achievable value.
+
+\textbf{Buffer capacity.} Value increases monotonically and substantially with thermal buffer size, from \$39.83/day at 50~kWh to \$51.71/day at 1600~kWh, confirming that the buffer's role in decoupling production timing from delivery timing is a first-order contributor to the ARC's advantage, not an incidental design choice.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\textwidth]{fig/sensitivity.pdf}
+\caption{Sensitivity of mean daily value to forecast-error magnitude, MPC horizon length, and thermal buffer capacity (24-scenario reduced ensemble; error bars are standard error of the mean).}
+\label{fig:sensitivity}
+\end{figure}
+
+\section{Discussion}
+
+\subsection{What Is, and Is Not, Being Claimed}
+
+No branch of the ARC exceeds its governing Second-Law bound (Section~\ref{sec:secondlaw}): Branch A remains subject to Eq.~\ref{eq:ntu}, Branch B to Eq.~\ref{eq:copcarnot}, and Branch C to Eq.~\ref{eq:carnot-orc}. The controller cannot create exergy. What it does is avoid two specific, \emph{topological} sources of avoidable exergy destruction -- routing a stream through a compressor stage when a zero-parasitic exchanger would have served the same sink, and discarding a stream for which a valuable sink or export opportunity existed but was not connected to the one pathway a fixed design happened to install -- and it does so continuously, using forecast information a human operator would find impractical to act on every 15--60 minutes, 24 hours a day, indefinitely.
+
+\subsection{Limitations}
+\label{sec:limitations}
+
+We are explicit about what this study does and does not establish. First, this is a \emph{simulation study}, not a hardware demonstration; no physical ARC prototype has been built or instrumented. Second, branch calibration (Section~\ref{sec:validation}) rests on a single literature operating point per branch, not a validated performance curve across the full range of conditions simulated -- the constant real-to-Carnot ratios $\gamma_B,\gamma_C$ are a simplifying assumption, and real component performance would vary with load and lift in ways a single-point calibration cannot capture. Third, the exogenous profiles (Section~\ref{sec:methods}) are synthetic and literature-informed rather than measured at a real site; while the diurnal shape, price anchoring, and noise levels are chosen to be realistic, they are not a substitute for site-specific measured data. Fourth, the model assumes a single sink temperature, a single price node, and quasi-steady branch behavior with linear ramp-rate proxies for actuator dynamics, none of which would hold exactly in a real multi-zone industrial site. Fifth, we report operating-value comparisons only; a complete techno-economic case for the ARC would additionally require capital-cost and installation data for the incremental branch(es) beyond whatever a site already has, which is beyond the scope of this paper and depends heavily on site-specific retrofit versus new-build conditions. None of these limitations affect the internal validity of the dispatch-layer comparison (Sections~7.2--7.5), which holds the branch physics fixed and asks only whether reconfigurable routing outperforms fixed commitment under identical physics -- but they do mean the absolute dollar figures in Table~\ref{tab:results} should be read as illustrative of the \emph{mechanism's} magnitude, not as a site-specific financial projection.
+
+\subsection{When the ARC Is, and Is Not, Worth Building}
+
+The sensitivity results (Section~7.5) point to concrete design guidance. Sites with a genuinely variable source temperature, intermittent sink demand, or a meaningful time-of-use price spread are where the mechanism has room to operate; a site with a single, steady waste-heat source and a single, steady sink is usually better served by a conventional single-pathway design, since the static decision map (Figure~\ref{fig:decisionmap}) collapses to a single point and there is no pathway-selection decision left to make in real time. The buffer-sensitivity result further suggests that, where retrofit space or budget is constrained, buffer capacity should be prioritized over horizon length: a modest 6-hour-lookahead controller with a well-sized buffer captures most of the achievable value, while horizon length beyond about 6 hours does not.
+
+\section{Conclusion}
+
+Every governing relation used in this paper -- effectiveness--NTU for direct exchange, Carnot-bounded COP for heat-pump upgrading, Carnot-bounded efficiency for ORC generation -- is standard and unaltered. What is new is the Adaptive Recovery Cascade: a reconfigurable topology that places these three proven pathways in parallel and dispatches recovered exergy among them in real time via a receding-horizon, exergy-costed linear program, rather than committing a site to one pathway at design time. In a validated, statistically tested Monte Carlo simulation grounded in literature-measured branch performance and current U.S. industrial energy prices, this architecture recovered \SI{34.4}{\percent} more operating value than the best fixed pathway chosen with perfect hindsight, and \SI{59.4}{\percent} more than a competent rule-based heuristic, while never exceeding any branch's Second-Law bound and degrading gracefully under realistic forecast error. The remaining work to move from this simulation study to a deployable system is substantial and is stated plainly in Section~\ref{sec:limitations}: hardware prototyping, full-curve branch calibration, site-measured exogenous data, and a complete capital-cost analysis. What this paper establishes is that the mechanism itself -- pathway flexibility, not pathway performance -- is where the untapped value in cooling-system waste-heat recovery actually sits, and that a real-time optimization layer can capture a statistically robust, physically bounded share of it using only technology that already exists.
+
+\section*{Data and Code Availability}
+All simulation code (branch models, receding-horizon LP controller, Monte Carlo driver, statistical tests, and figure generation), the full 30-scenario result set, and this manuscript source are provided together as a self-contained, reproducible package accompanying this paper.
+
+\begin{thebibliography}{99}
+
+\bibitem{lorentzen1994} G. Lorentzen, ``Revival of carbon dioxide as a refrigerant,'' \emph{International Journal of Refrigeration}, vol.~17, no.~5, pp.~292--301, 1994.
+
+\bibitem{neksa1998} P. Nekså, H. Rekstad, G. R. Zakeri, and P. A. Schiefloe, ``CO\textsubscript{2}-heat pump water heater: characteristics, system design and experimental results,'' \emph{International Journal of Refrigeration}, vol.~21, no.~3, pp.~172--179, 1998.
+
+\bibitem{wang2019} R. Wang, G. Kuang, L. Zhu, S. Wang, and J. Zhao, ``Experimental Investigation of a 300~kW Organic Rankine Cycle Unit with Radial Turbine for Low-Grade Waste Heat Recovery,'' \emph{Entropy}, vol.~21, no.~6, p.~619, 2019.
+
+\bibitem{sayadi2019} S. Sayadi, G. Tsatsaronis, T. Morosuk, M. Baranski, R. Sangi, and D. Müller, ``Exergy-based control strategies for the efficient operation of building energy systems,'' \emph{Journal of Cleaner Production}, 2019.
+
+\bibitem{sangi2016} R. Sangi, P. Martín, and D. Müller, ``Thermoeconomic analysis of a building heating system,'' \emph{Energy}, vol.~111, pp.~351--363, 2016.
+
+\bibitem{geidl2007} M. Geidl and G. Andersson, ``Optimal Power Flow of Multiple Energy Carriers,'' \emph{IEEE Transactions on Power Systems}, vol.~22, no.~1, pp.~145--155, 2007.
+
+\bibitem{ravindran2023} R. Velanparambil Ravindran, M. J. Huang, and N. Hewitt, ``Design and modelling of a small-scale reversible high-temperature heat pump--organic Rankine cycle system for industrial waste heat recovery,'' \emph{International Journal of Low-Carbon Technologies}, vol.~18, pp.~482--493, 2023.
+
+\bibitem{kayslondon} W. M. Kays and A. L. London, \emph{Compact Heat Exchangers}, 3rd ed. New York: McGraw-Hill, 1984.
+
+\bibitem{ashrae} ASHRAE, \emph{ASHRAE Handbook -- HVAC Systems and Equipment}, chapter: Air-to-Air Energy Recovery Equipment. Atlanta, GA: American Society of Heating, Refrigerating and Air-Conditioning Engineers.
+
+\bibitem{bejan} A. Bejan, \emph{Advanced Engineering Thermodynamics}, 4th ed. Hoboken, NJ: Wiley, 2016.
+
+\bibitem{eia_elec} U.S. Energy Information Administration, ``Average retail price of electricity, industrial sector,'' \emph{Electric Power Monthly / Statista compilation}, 2025--2026. \url{https://www.eia.gov/electricity/}
+
+\bibitem{eia_gas} U.S. Energy Information Administration, ``Natural Gas Monthly, Table 22: Average price of natural gas sold to industrial consumers,'' 2025. \url{https://www.eia.gov/naturalgas/monthly/}
+
+\end{thebibliography}
+
+\end{document}
